@@ -43,13 +43,16 @@ Copy `.env.example` to `.env`, or `server/.env.example` to `server/.env`. Existi
 | `METAL_RPC_URL` | Kit 11: Metal testnet RPC URL (secret); unset = labelled simulation |
 | `METAL_MODE` | Kit 11: `testnet` or `simulation`; see [docs/KIT11_X402.md](docs/KIT11_X402.md) |
 | `AUDIT_LOG_PATH` | `server/data/audit.jsonl`; absolute override recommended |
+| `ATLAS_SIGNING_SECRET` | Optional HMAC secret for approval fingerprints and closure certificates. If unset, a secret is generated beside the audit log as `atlas.secret` (do not commit it) |
+| `ATLAS_OPERATORS` | Optional `id:secret,id2:secret2`. When set, only those operators can approve, engage, or release the emergency stop, and each call must send the matching secret. When unset, the approver is an asserted name |
 
 The provider toggle changes the active connector at runtime. Each connector has separate mock data and approvals. The mode badge reflects the credentials for that connector. The header planner badge indicates the configured planner; the incident and audit record show the actual planner used, including rule-based fallback.
 
 Edit `server/src/policy/config.ts` to configure limits and the beneficiary allowlist. Current defaults:
 
 - Under $500: automatic execution if all other rules pass.
-- $500 through $5,000: human approval required for money movement.
+- $500 up to $2,500: one human approver for money movement.
+- $2,500 through $5,000: two different approvers. The requester cannot approve their own action at any amount.
 - Above $5,000: denied by the approval ceiling; above $10,000 also hits the absolute hard-cap rule.
 - Only USD is enabled; unsupported currencies are denied rather than compared without FX conversion.
 - Same beneficiary + amount + currency + normalized reference within 24 hours: deny when already succeeded or pending. References are trimmed and compared case-insensitively.
@@ -58,7 +61,7 @@ Edit `server/src/policy/config.ts` to configure limits and the beneficiary allow
 
 ## Mock and sandbox
 
-Mock providers keep payouts in memory and use deterministic fixture beneficiaries. Successful payments and execution reservations are also recorded in the audit journal, so restarting does not discard duplicate protection. Incidents and approval queues are session-local and are not restored after restart. Mock reset clears the selected provider's demo state and establishes a new journal epoch for that provider; it never deletes audit entries.
+Mock providers keep payouts in memory and use deterministic fixture beneficiaries (the account numbers in the mock connector are fixtures, not live bank accounts). Successful payments and execution reservations are also recorded in the audit journal, so restarting does not discard duplicate protection. Incidents are session-local and are not restored after restart. The approval queue, emergency stop, and bank-detail holds are stored in `safeguards.json` beside the audit log and are restored. That file holds bank-change confirmation codes and must not be committed. Mock reset clears the selected provider's demo payouts and that provider's queued approvals; it does not delete audit entries, release the emergency stop, or clear a bank-detail hold.
 
 Sandbox credentials activate real provider HTTP requests. Use only test credentials and sandbox URLs.
 
@@ -112,9 +115,33 @@ A second scenario, on the **Kit 11** tab (Kit 3 above remains the default). Thre
 
 It runs on **Metal testnet** (\*USDZ test tokens, no value) when `METAL_RPC_URL` is set, and otherwise on a clearly labelled in-memory simulation (`METAL_MODE=testnet|simulation`). The customer and the upstream provider are run by us; the Airwallex deposit of the earnings is simulated because the sandbox can't receive stablecoins. Not mainnet. Details, a recorded run with testnet tx hashes and setup: [docs/KIT11_X402.md](docs/KIT11_X402.md). Clip: [media/x402-scenario.mp4](media/x402-scenario.mp4).
 
+## Payout safeguards
+
+These checks sit on top of the policy engine. Sources and licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Treza AI and Warrant were design references only; none of their code is included.
+
+### Approval locked to the payment terms
+
+When an approval is queued, Atlas fingerprints the action, intent, evidence text, and beneficiary bank details (when the beneficiary was loaded), plus a nonce and a 24-hour expiry. The fingerprint is HMAC-signed with the signing secret. Approving, and again immediately before the provider create, rebuilds that fingerprint from current state. If the amount, beneficiary, evidence, or any other signed field changed, or the approval expired, or the MAC does not match, execution is refused as `APPROVAL_STALE`. A repair that does not move money is still refused when its signed terms have drifted.
+
+### Beneficiary bank-detail hold
+
+`POST /api/beneficiaries/:id/bank-change` records a proposed account change and cancels that beneficiary's pending approvals. No payout to that beneficiary runs until a person confirms through a contact that was already on file (`POST .../bank-change/confirm` with that contact and the confirmation code). The HTTP response names the contact and does not include the code. In this build the code is kept in server state as a stand-in for an out-of-band message; there is no email or SMS sender. Untrusted incident text that mentions a new account, routing number, or remittance change can place a hold and cannot release one or edit the payee. Declining a change (`POST .../bank-change/decline`) keeps the previous details. Confirming does not revive a cancelled approval. Mock mode records the confirmed details on the fixture. Sandbox mode does not push beneficiary edits to the provider; the hold stays until the connector can record them.
+
+### Two-person approval
+
+Money movement at or above `fourEyesLimit` ($2,500) and a `payee_change` action need two approvals from two different people. The person recorded as `requestedBy` (the governed agent records `atlas-agent`) cannot approve. The same person cannot be counted twice; names are compared after Unicode normalization, case-folding, and whitespace collapsing. With `ATLAS_OPERATORS` unset, identity is only that asserted name: Atlas cannot prove two typed names are two people, and it does not use passkeys. With `ATLAS_OPERATORS` set, each approval must include the operator id and its secret. Secrets are not written to the audit log.
+
+### Emergency stop
+
+`POST /api/emergency-stop` with `action: "engage"` or `"release"` blocks every money-moving action (`create`, `retry`, `purchase`, and the Kit 11 payout actions) while inspection, policy checks, and audit reads keep working. The stop is checked before execution and again immediately before the provider create. Every engage and release is an audit event. The stop survives a restart because the audit log is replayed. One operator can engage and one can release; release is not a second-person action in this build.
+
+### Untrusted text and closure certificates
+
+Incident notes are normalized (NFKC, invisible characters removed) and screened before they can authorize a payment. The planner is shown an opaque handle plus typed amounts, currencies, and dates, not the raw sentences. When an incident reaches `resolved`, Atlas signs a closure certificate (payouts it actually created, an empty fee list, and an empty reversal list — Atlas does not book provider fees or reversals) and appends `incident.closed` to the hash chain. `POST /api/certificates/verify` checks the signature and that the certificate's audit head is the previous link in that chain. The signature is an HMAC with the local signing secret, not a public certificate authority: anyone who has the secret can produce a signature, and verification still fails if that head is not in an intact audit chain.
+
 ## Tests
 
-Vitest covers duplicate invoice prevention, completed and pending keys, successful/pending retry prevention, different amounts, time windows, spend boundaries, allowlists, currencies, purchase intent, audit chain verification and tamper detection. Integration tests use a temporary `AUDIT_LOG_PATH`, disabled API credentials, and mock connectors. `test/airwallex.test.ts` replays recorded Airwallex sandbox responses through a stateful fake (`test/fakeAirwallex.ts`) to cover token caching/refresh, 401 re-login, beneficiary resolve/validate, `duplicate_request_id` handling, timeout recovery by `request_id`, status mapping, and all four scenarios in sandbox mode. `test/live.test.ts` covers webhook signature verification (good, bad, stale, missing secret), event-id and transfer-id dedupe, event mapping, restart memory, the SSE stream, and the poller (failed/stuck/healthy transfers, webhook + poller dedupe). `test/x402.test.ts` covers Kit 11 policy, the simulated Metal connector, the full scenario and its routes. They exercise the Express duplicate scenario and stale approval, concurrent payment approvals, uncertain provider responses, restart protection, repair/stuck/purchase flows, provider isolation, and reset history.
+Vitest covers duplicate invoice prevention, completed and pending keys, successful/pending retry prevention, different amounts, time windows, spend boundaries, allowlists, currencies, purchase intent, audit chain verification and tamper detection. `server/test/safeguards.test.ts` covers the five payout safeguards, including stale approvals, bank-detail holds, a repeated approver, the requester, the emergency stop, untrusted redirect text, a tampered closure certificate, and approval-queue restart. Integration tests use a temporary `AUDIT_LOG_PATH`, disabled API credentials, and mock connectors. `test/airwallex.test.ts` replays recorded Airwallex sandbox responses through a stateful fake (`test/fakeAirwallex.ts`) to cover token caching/refresh, 401 re-login, beneficiary resolve/validate, `duplicate_request_id` handling, timeout recovery by `request_id`, status mapping, and all four scenarios in sandbox mode. `test/live.test.ts` covers webhook signature verification (good, bad, stale, missing secret), event-id and transfer-id dedupe, event mapping, restart memory, the SSE stream, and the poller (failed/stuck/healthy transfers, webhook + poller dedupe). `test/x402.test.ts` covers Kit 11 policy, the simulated Metal connector, the full scenario and its routes. They exercise the Express duplicate scenario and stale approval, concurrent payment approvals, uncertain provider responses, restart protection, repair/stuck/purchase flows, provider isolation, and reset history.
 
 ## Hackathon mapping
 

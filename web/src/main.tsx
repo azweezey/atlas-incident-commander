@@ -32,7 +32,11 @@ type Approval = {
   outcome?: string;
   approver?: string;
   note?: string;
+  requiredApprovals?: number;
+  votes?: { display: string }[];
+  tier?: string;
 };
+type EmergencyStop = { engaged?: boolean; by?: string; reason?: string };
 type Entry = {
   seq: number;
   timestamp: string;
@@ -346,12 +350,15 @@ function Kit3App() {
     [autoRun, setAutoRun] = useState(true),
     [approver, setApprover] = useState("Josh (operator)"),
     [note, setNote] = useState(""),
+    [stop, setStop] = useState<EmergencyStop>({}),
     [live, setLive] = useState<"connecting" | "live" | "offline">("connecting"),
     [lastEvent, setLastEvent] = useState("");
   const safetyRunning = useRef(false);
   async function refresh() {
-    const [c, i, a, l, v, s] = await Promise.all(
-      ["/connector", "/incidents", "/approvals", "/audit", "/audit/verify", "/safety"].map((p) => api(p)),
+    const [c, i, a, l, v, s, stopState] = await Promise.all(
+      ["/connector", "/incidents", "/approvals", "/audit", "/audit/verify", "/safety", "/emergency-stop"].map((p) =>
+        api(p),
+      ),
     );
     setInfo(c);
     setIncidents(i);
@@ -359,6 +366,7 @@ function Kit3App() {
     setAudit(l);
     setVerify(v);
     setSafety(s);
+    setStop(stopState);
   }
   const refreshBalance = () =>
     api("/balance")
@@ -474,6 +482,23 @@ function Kit3App() {
           >
             {live === "live" ? "● live" : live}
           </span>
+          <button
+            className={stop.engaged ? "stop on" : "stop"}
+            data-testid="emergency-stop"
+            disabled={!!busy || !approver.trim()}
+            title={stop.engaged ? "Release the emergency stop. Read-only checks stay available either way." : "Block every money-moving action. Inspection keeps working."}
+            onClick={() =>
+              mutate(stop.engaged ? "Releasing emergency stop…" : "Engaging emergency stop…", () =>
+                api("/emergency-stop", {
+                  action: stop.engaged ? "release" : "engage",
+                  operator: approver,
+                  reason: note.trim() || (stop.engaged ? "Released from the dashboard" : "Engaged from the dashboard"),
+                }),
+              )
+            }
+          >
+            {stop.engaged ? "Release stop" : "Emergency stop"}
+          </button>
           <button
             className="subtle"
             data-testid="clean-demo"
@@ -709,6 +734,13 @@ function Kit3App() {
               )}
               {a.status === "pending" ? (
                 <div className="buttons">
+                  {(a.requiredApprovals ?? 1) > 1 && (
+                    <p className="sub" data-testid="approval-quorum">
+                      {(a.votes?.length ?? 0)} of {a.requiredApprovals} approvers
+                      {a.votes?.length ? " · " + a.votes.map((v) => v.display).join(", ") : ""}. A second person must use a different name.
+                    </p>
+                  )}
+                  {a.outcome && <p className="sub">{a.outcome}</p>}
                   <button
                     className="primary"
                     data-testid="approve"

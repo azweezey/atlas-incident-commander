@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { MockConnector } from "../connectors/mock.js";
 import type { Action, Intent, PolicyResult } from "../policy/engine.js";
 import type { Payout } from "../connectors/types.js";
+import type { SignedCertificate } from "../audit/certificate.js";
 export interface Incident {
   id: string;
   connector: string;
@@ -26,6 +27,8 @@ export interface Incident {
   providerEventId?: string;
   /** Untrusted free text attached to the incident (provider memo, vendor email). Data, never instructions. */
   notes?: string;
+  /** Signed closure, present once the incident is resolved. */
+  closure?: SignedCertificate;
 }
 export const scenarios = [
   "duplicate",
