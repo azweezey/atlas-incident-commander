@@ -1,5 +1,5 @@
 import { MockConnector } from "./mock.js";
-import type { Payout, PayoutRequest, Status } from "./types.js";
+import type { Beneficiary, Payout, PayoutRequest, Status } from "./types.js";
 export class PayPalConnector extends MockConnector {
   private token = "";
   private expires = 0;
@@ -98,7 +98,7 @@ export class PayPalConnector extends MockConnector {
       ? super.listPayouts()
       : Promise.all([...this.known.keys()].map((id) => this.getPayout(id)));
   }
-  override async getBeneficiary(id: string) {
+  override async getBeneficiary(id: string): Promise<Beneficiary> {
     return this.mode === "mock"
       ? super.getBeneficiary(id)
       : { id, name: id, email: id, valid: /^[^@]+@[^@]+\.[^@]+$/.test(id) };

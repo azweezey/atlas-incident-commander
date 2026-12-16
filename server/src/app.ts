@@ -9,6 +9,8 @@ import {
   verifySignature,
 } from "./live/webhook.js";
 import type { TransferPoller } from "./live/poller.js";
+import type { BankDetails } from "./connectors/types.js";
+import type { SignedCertificate } from "./audit/certificate.js";
 import { AirwallexConnector } from "./connectors/airwallex.js";
 import { runSafetyTest } from "./safety/safetyTest.js";
 import { X402Scenario, createMetal, preloadTestnet } from "./x402/scenario.js";
@@ -196,6 +198,7 @@ export function createApp(
           .object({
             approver: z.string().trim().min(1).max(100),
             note: z.string().max(1000).default(""),
+            token: z.string().min(1).max(200).optional(),
           })
           .parse(req.body);
         return commander.exclusive(() =>
@@ -204,10 +207,103 @@ export function createApp(
             decision === "approve",
             body.approver,
             body.note,
+            body.token,
           ),
         );
       }),
     );
+  app.get(
+    "/api/emergency-stop",
+    route(() => commander.emergency.state()),
+  );
+  app.post(
+    "/api/emergency-stop",
+    route((req) => {
+      const body = z
+        .object({
+          action: z.enum(["engage", "release"]),
+          operator: z.string().trim().min(1).max(100),
+          reason: z.string().trim().min(1).max(1000),
+          token: z.string().min(1).max(200).optional(),
+        })
+        .parse(req.body);
+      return commander.exclusive(async () =>
+        body.action === "engage"
+          ? commander.engageStop(body.operator, body.reason, body.token)
+          : commander.releaseStop(body.operator, body.reason, body.token),
+      );
+    }),
+  );
+  const bankBody = z.object({
+    operator: z.string().trim().min(1).max(100),
+    accountNumber: z.string().max(34).optional(),
+    routingNumber: z.string().max(20).optional(),
+    iban: z.string().max(34).optional(),
+    bic: z.string().max(11).optional(),
+    bankName: z.string().max(140).optional(),
+  });
+  app.get(
+    "/api/beneficiaries/:id/bank-change",
+    route((req) => commander.bankChangeView(req.params.id)),
+  );
+  app.post(
+    "/api/beneficiaries/:id/bank-change",
+    route((req) => {
+      const body = bankBody.parse(req.body);
+      const proposed: BankDetails = {
+        accountNumber: body.accountNumber,
+        routingNumber: body.routingNumber,
+        iban: body.iban,
+        bic: body.bic,
+        bankName: body.bankName,
+      };
+      return commander.exclusive(() => commander.requestBankChange(req.params.id, proposed, body.operator));
+    }),
+  );
+  app.post(
+    "/api/beneficiaries/:id/bank-change/confirm",
+    route((req) => {
+      const body = z
+        .object({
+          operator: z.string().trim().min(1).max(100),
+          contact: z.string().trim().min(3).max(200),
+          code: z.string().trim().min(4).max(64),
+        })
+        .parse(req.body);
+      return commander.exclusive(() =>
+        commander.confirmBankChange(req.params.id, body.contact, body.code, body.operator),
+      );
+    }),
+  );
+  app.post(
+    "/api/beneficiaries/:id/bank-change/decline",
+    route((req) => {
+      const body = z
+        .object({
+          operator: z.string().trim().min(1).max(100),
+          reason: z.string().max(1000).default(""),
+        })
+        .parse(req.body);
+      return commander.exclusive(() => commander.declineBankChange(req.params.id, body.operator, body.reason));
+    }),
+  );
+  app.get(
+    "/api/incidents/:id/certificate",
+    route((req) => {
+      const incident = commander.incidents.find(
+        (i) => i.id === req.params.id && i.connector === commander.selected,
+      );
+      if (!incident?.closure) throw new Error("Closure certificate not found");
+      return incident.closure;
+    }),
+  );
+  app.post(
+    "/api/certificates/verify",
+    route((req) => {
+      const body = z.object({ certificate: z.custom<SignedCertificate>() }).parse(req.body);
+      return commander.verifyClosure(body.certificate);
+    }),
+  );
   app.get(
     "/api/audit",
     route((req) => {
@@ -267,9 +363,10 @@ export function createApp(
           .object({
             approver: z.string().trim().min(1).max(100),
             note: z.string().max(1000).default(""),
+            token: z.string().min(1).max(200).optional(),
           })
           .parse(req.body);
-        const a = await x402.decide(String(req.params.id), decision === "approve", body.approver, body.note);
+        const a = await x402.decide(String(req.params.id), decision === "approve", body.approver, body.note, body.token);
         return { approval: a, run: x402.run };
       }),
     );

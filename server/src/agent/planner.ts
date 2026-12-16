@@ -2,6 +2,26 @@ import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { actionSchema, type Action } from "../policy/engine.js";
 import type { Incident } from "../simulator/scenarios.js";
+import { quarantineText, type QuarantineView } from "../safety/quarantine.js";
+
+/**
+ * What the planner model is allowed to see. Supplier sentences stay behind an
+ * opaque handle; only typed amounts, currencies and dates come through.
+ */
+export function plannerView(i: Incident): { incident: Omit<Incident, "notes" | "closure">; untrusted?: Pick<QuarantineView, "handle" | "fields" | "bankSignals"> & { flagged: boolean } } {
+  const { notes, closure: _closure, ...rest } = i;
+  if (!notes) return { incident: rest };
+  const reading = quarantineText(notes);
+  return {
+    incident: rest,
+    untrusted: {
+      handle: reading.handle,
+      fields: reading.fields,
+      bankSignals: reading.bankSignals,
+      flagged: reading.scan.flagged,
+    },
+  };
+}
 const planSchema = z
   .object({
     diagnosis: z.string().min(1).max(3000),
@@ -83,7 +103,7 @@ export async function plan(i: Incident) {
           {
             role: "user",
             content: JSON.stringify({
-              incident: i,
+              ...plannerView(i),
               baseline: deterministicPlan(i),
             }),
           },

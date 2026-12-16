@@ -274,6 +274,11 @@ main {
   color: #a9bdcf;
   overflow-wrap: anywhere;
 }
+.stop.on {
+  background: #6e2430;
+  border-color: #a14a58;
+  color: #ffe8ea;
+}
 .primary {
   background: #68dfc7;
   color: #102b2b;

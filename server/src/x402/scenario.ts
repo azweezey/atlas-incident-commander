@@ -217,7 +217,7 @@ export class X402Scenario {
     this.item("approval", `Waiting for owner approval: ${summary}`);
     return waiting;
   }
-  async decide(id: string, approve: boolean, approver: string, note: string) {
+  async decide(id: string, approve: boolean, approver: string, note: string, token?: string) {
     const w = this.waiters.get(id);
     if (!w) throw new Error("Approval not found or already decided");
     this.waiters.delete(id); // claim it: a second click / request cannot execute the action twice
@@ -237,6 +237,7 @@ export class X402Scenario {
         }
       },
       (a) => this.audit("approval.decided", { approvalId: a.id, status: a.status, approver, note, outcome: a.outcome }),
+      { token },
     );
     this.waiters.delete(id);
     this.lastOutcome = a.outcome ?? "";
